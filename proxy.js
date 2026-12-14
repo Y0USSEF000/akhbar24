@@ -30,19 +30,42 @@ const TYPES = {
   '.svg': 'image/svg+xml',
 };
 
+const MAX_FEED_BYTES = 5 * 1024 * 1024;
+const isAllowed = (u) => /^https?:$/.test(u.protocol) && allowedHosts.has(u.host);
+
 async function proxyFeed(target, res) {
-  if (!allowedHosts.has(new URL(target).host)) {
+  let url = new URL(target);
+  if (!isAllowed(url)) {
     res.writeHead(403);
     return res.end('Not an allowed feed');
   }
-  const r = await fetch(target, { headers: { 'User-Agent': 'Mozilla/5.0 (Akhbar24 RSS reader)' } });
-  res.writeHead(r.status, { 'Content-Type': r.headers.get('content-type') || 'application/xml' });
-  res.end(Buffer.from(await r.arrayBuffer()));
+  // Follow redirects by hand, so a feed site can not send the server on to another (or a local) address
+  let r;
+  for (let hops = 0; ; hops++) {
+    r = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(15000), headers: { 'User-Agent': 'Mozilla/5.0 (Akhbar24 RSS reader)' } });
+    const next = r.status >= 300 && r.status < 400 && r.headers.get('location');
+    if (!next) break;
+    url = new URL(next, url);
+    if (hops >= 5 || !isAllowed(url)) {
+      res.writeHead(403);
+      return res.end('Feed redirected to a site that is not allowed');
+    }
+  }
+  const body = Buffer.from(await r.arrayBuffer());
+  if (body.length > MAX_FEED_BYTES) {
+    res.writeHead(502);
+    return res.end('Feed too large');
+  }
+  // Answered as XML (keeping the feed's charset), never as a web page that could run scripts
+  const type = r.headers.get('content-type') || '';
+  const charset = (type.match(/charset=[\w-]+/i) || [''])[0];
+  res.writeHead(r.status, { 'Content-Type': 'application/xml' + (charset ? '; ' + charset : ''), 'X-Content-Type-Options': 'nosniff' });
+  res.end(body);
 }
 
 function serveApp(pathname, res) {
   let file = path.normalize(path.join(DIST, decodeURIComponent(pathname)));
-  if (!file.startsWith(DIST)) {
+  if (file !== DIST && !file.startsWith(DIST + path.sep)) {
     res.writeHead(403);
     return res.end();
   }
@@ -56,7 +79,14 @@ function serveApp(pathname, res) {
 }
 
 const server = http.createServer(async (req, res) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  // Only the app itself (served from this computer) may read the answers, not any website you visit
+  const origin = req.headers.origin;
+  if (origin && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+  }
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
   try {
     const url = new URL(req.url, 'http://localhost');
     const target = url.searchParams.get('url');

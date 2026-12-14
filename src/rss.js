@@ -70,15 +70,18 @@ function findImage(node, html) {
     }
   }
   const img = String(html || '').match(/<img[^>]+src=["']([^"']+)["']/i);
-  return img ? decode(img[1]) : null;
+  return img ? webLink(decode(img[1])) || null : null;
 }
+
+// Only web links are kept, so a feed can never make the app open a javascript: or other odd link
+const webLink = (u) => (/^https?:\/\//i.test(String(u || '').trim()) ? String(u).trim() : '');
 
 function findLink(node) {
   for (const l of [].concat(node.link || [])) {
-    if (typeof l === 'string' && l.trim()) return l.trim();
-    if (l?.href && (!l.rel || l.rel === 'alternate')) return l.href;
+    if (typeof l === 'string' && webLink(l)) return webLink(l);
+    if (l?.href && (!l.rel || l.rel === 'alternate') && webLink(l.href)) return webLink(l.href);
   }
-  return text(node.guid).startsWith('http') ? text(node.guid) : '';
+  return webLink(text(node.guid));
 }
 
 export function parseFeed(xml, feed, fetchedAt) {
